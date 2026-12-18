@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#fff4ee">
+<title>A little love for you</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #fff4ee; font-family: system-ui, sans-serif; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  #cam { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .5s; }
+  body.live #cam { opacity: 1; }
+  canvas { position: fixed; inset: 0; touch-action: none; }
+  #hint { position: fixed; left: 50%; top: calc(16px + env(safe-area-inset-top)); transform: translateX(-50%); box-sizing: border-box; max-width: 88vw; width: max-content; padding: 9px 16px; border-radius: 20px; background: rgba(255,244,238,.92); color: #6b1a12; font-size: 15px; text-align: center; transition: opacity .4s; pointer-events: none; }
+  #hint.off { opacity: 0; }
+  .row { position: fixed; left: 0; right: 0; bottom: calc(22px + env(safe-area-inset-bottom)); display: flex; gap: 10px; justify-content: center; pointer-events: none; }
+  button { pointer-events: auto; min-height: 48px; padding: 0 22px; border: 0; border-radius: 999px; background: #d9261a; color: #fff; font: 600 16px system-ui, sans-serif; }
+  button[hidden] { display: none; }
+  html.xr, html.xr body { background: transparent; }
+  html.xr #cam, html.xr .row { display: none; }
+</style>
+<script async src="https://cdn.jsdelivr.net/npm/es-module-shims@1.10.0/dist/es-module-shims.js"></script>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js" } }</script>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<div id="hint">Tap Allow so I can come and see you</div>
+<div class="row"><button id="retry" hidden>Turn on camera</button><button id="floor" hidden>Place on the floor</button></div>
+<script type="module">
+import * as THREE from 'three';
+import { HeartCharacter, POSES, miniHeartGeo, C } from './character.js';
+const $ = id => document.getElementById(id), hint = $('hint'), params = new URLSearchParams(location.search);
+const say = (t, ms) => { hint.textContent = t; hint.classList.remove('off'); clearTimeout(say.t); if (ms) say.t = setTimeout(() => hint.classList.add('off'), ms); };
+const clamp01 = x => Math.min(1, Math.max(0, x)), ss = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const back = x => 1 + 2.4 * (x - 1) ** 3 + 1.4 * (x - 1) ** 2;
+
+// ---------------- scene
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.xr.enabled = true; renderer.setClearColor(0, 0);
+document.body.insertBefore(renderer.domElement, hint);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1, .02, 60);
+const root = new THREE.Group(); scene.add(root);
+const key = new THREE.DirectionalLight(0xfffaf2, 1.75); key.position.set(-1.6, 2.6, 2.4);
+const rim = new THREE.DirectionalLight(0xffe0d4, .5); rim.position.set(2, 1, -1.5);
+scene.add(new THREE.HemisphereLight(0xffffff, 0xffd8c8, 2.0)); root.add(key, key.target, rim, rim.target);
+const hero = new HeartCharacter(); root.add(hero); root.visible = false;
+// soft shadow under the shoes
+const shCanvas = document.createElement('canvas'); shCanvas.width = shCanvas.height = 128;
+{ const g = shCanvas.getContext('2d'), r = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+  r.addColorStop(0, 'rgba(96,28,14,.5)'); r.addColorStop(.5, 'rgba(96,28,14,.2)'); r.addColorStop(1, 'rgba(96,28,14,0)'); g.fillStyle = r; g.fillRect(0, 0, 128, 128); }
+const shTex = new THREE.CanvasTexture(shCanvas); shTex.colorSpace = THREE.SRGBColorSpace;
+const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1.05, .6).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: shTex, transparent: true, depthWrite: false }));
+shadow.position.set(0, .001, .03); root.add(shadow);
+// the three yellow "ta-da" marks
+const marks = new THREE.Group(), markMat = new THREE.MeshBasicMaterial({ color: C.accent }); hero.inner.add(marks);
+for (const [x, y, a] of [[-.415, 1.0, .35], [-.475, .945, .85], [-.51, .875, 1.35]]) {
+  const k = new THREE.Mesh(new THREE.CapsuleGeometry(.0135, .042, 6, 12), markMat); k.position.set(x, y, .02); k.rotation.z = a; marks.add(k);
+}
+
+// ---------------- flying hearts
+const hGeo = miniHeartGeo(), flying = [];
+const hMats = [0xe6281b, 0xff5d73, 0xff8fa3].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: .4, emissive: c, emissiveIntensity: .18 }));
+const rnd = (a, b) => a + Math.random() * (b - a);
+function burst(from, n, vel, spread, size, gap) {
+  for (let i = 0; i < n; i++) {
+    const m = new THREE.Mesh(hGeo, hMats[i % 3]); m.scale.setScalar(0); root.add(m);
+    flying.push({ m, age: -i * gap, life: rnd(1.8, 2.5), p: from.clone(), s: size * rnd(.75, 1.25), w: rnd(0, 6),
+      v: new THREE.Vector3(vel[0] + rnd(-1, 1) * spread, vel[1] + rnd(-.5, 1) * spread, vel[2] + rnd(-.6, .6) * spread) });
+  }
+}
+function stepHearts(dt) {
+  for (let i = flying.length - 1; i >= 0; i--) {
+    const h = flying[i]; h.age += dt; if (h.age < 0) continue;
+    const t = h.age / h.life;
+    if (t >= 1) { root.remove(h.m); flying.splice(i, 1); continue; }
+    h.p.addScaledVector(h.v, dt); h.v.multiplyScalar(1 - dt * .55); h.v.y += dt * .1;
+    h.m.position.copy(h.p); h.m.position.x += Math.sin(h.age * 3 + h.w) * .03;
+    h.m.rotation.set(0, Math.sin(h.age * 2.4 + h.w) * .5, Math.sin(h.age * 3 + h.w) * .22);
+    h.m.scale.setScalar(Math.max(0, h.s * (t < .15 ? back(t / .15) : t > .72 ? 1 - (t - .72) / .28 : 1)));
+  }
+}
+
+// ---------------- the show: pop in -> two kisses -> hand heart -> short rest -> again
+const KISS = 2.7, K1 = 1.7, K2 = K1 + KISS, H = K2 + KISS + .1, HOLD = 4.6, END = H + HOLD + 2.3;
+const kissKeys = t0 => [[t0, 'open'], [t0 + .6, 'kiss'], [t0 + 1.12, 'kiss'], [t0 + 1.5, 'blow'], [t0 + 2.05, 'blow'], [t0 + KISS, 'open']];
+const intro = [[0, 'up'], [.75, 'up'], [1.4, 'open']], heartKeys = [[H, 'open'], [H + .75, 'heart'], [H + HOLD - .7, 'heart'], [H + HOLD, 'open']];
+const keysR = [...intro, ...kissKeys(K1), ...heartKeys], keysL = [...intro, ...kissKeys(K2), ...heartKeys];
+function drive(arm, keys, t, sway) {
+  let i = 0; while (i < keys.length - 1 && keys[i + 1][0] <= t) i++;
+  const a = keys[i], b = keys[i + 1] || a; arm.apply(POSES[a[1]], POSES[b[1]], b === a ? 0 : ss(a[0], b[0], t), sway);
+}
+let T = -1, last = -1, started = false;
+const hit = t => last < t && T >= t;
+const win = (t, a, b, c, d) => ss(a, b, t) * (1 - ss(c, d, t));
+function show(dt, clock) {
+  last = T; T += dt; if (T > END) T = last = K1 - .05;
+  hero.visible = T >= 0; shadow.visible = hero.visible; if (T < 0) return;
+  const t1 = T - K1, t2 = T - K2, k0 = win(t1, .3, .65, 1.15, 1.4), k1 = win(t2, .3, .65, 1.15, 1.4), kiss = Math.max(k0, k1);
+  const b0 = win(t1, 1.12, 1.45, 2.0, 2.5), b1 = win(t2, 1.12, 1.45, 2.0, 2.5), hh = win(T, H + .2, H + .85, H + HOLD - .7, H + HOLD);
+  // body: pop in, breathing, lean into the kiss, happy sway with the hand heart
+  const pop = clamp01(T / .7), q = clamp01((T - .45) / .9), land = Math.sin(q * Math.PI * 3) * .05 * (1 - q);
+  const u = hero.upper, beat = Math.sin(clock * 5.2), br = Math.sin(clock * 2.3);
+  hero.scale.setScalar(Math.max(.001, back(pop))); hero.position.y = Math.sin(clamp01(T / .55) * Math.PI) * .16;
+  u.position.y = .24 + br * .004 - kiss * .006 + hh * Math.abs(beat) * .014; u.position.z = (b0 + b1) * .02 - kiss * .01;
+  u.rotation.set(-kiss * .05 + (b0 + b1) * .09, (b1 - b0) * .06, (k1 - k0) * .06 + hh * Math.sin(clock * 2.6) * .055 + br * .006);
+  const sq = land + br * .006 + hh * beat * .008; u.scale.set(1 - sq * .6, 1 + sq, 1 - sq * .6);
+  drive(hero.armR, keysR, T, br * .006 * (1 - hh)); drive(hero.armL, keysL, T, -br * .006 * (1 - hh)); hero.setLegs();
+  // face: blink, eyes closed for the kiss, a wink as it flies, smiling eyes with the hand heart
+  const c = clock % 3.4, blink = c < .16 ? Math.abs(c / .08 - 1) : 1;
+  const wR = 1 - win(t1, 1.35, 1.45, 1.95, 2.1), wL = 1 - win(t2, 1.35, 1.45, 1.95, 2.1);
+  const joy = 1 - win(T, H + 1.3, H + 1.42, H + HOLD - 1.2, H + HOLD - 1.05), open = Math.min(blink, 1 - ss(.2, .9, kiss), joy);
+  hero.setFace({ open: Math.min(open, wR), openL: Math.min(open, wL), kiss, brow: kiss * .012 + hh * .008 + (b0 + b1) * .008, lookY: -hh * .006 });
+  // marks and hearts
+  const mk = Math.max(win(T, .5, .62, 1.5, 1.65), win(T, H + .85, H + .97, H + 1.9, H + 2.05)); marks.visible = mk > .01;
+  marks.children.forEach(m => m.scale.setScalar(mk * (1 + .12 * beat)));
+  if (hit(.15)) burst(new THREE.Vector3(0, .5, .1), 12, [0, .25, .35], .75, .07, .02);
+  if (hit(K1 + 1.25)) burst(new THREE.Vector3(.34, .5, .6), 8, [.1, .3, .4], .2, .085, .09);
+  if (hit(K2 + 1.25)) burst(new THREE.Vector3(-.34, .5, .6), 8, [-.1, .3, .4], .2, .085, .09);
+  for (let i = 0; i < 5; i++) if (hit(H + .95 + i * .55)) burst(new THREE.Vector3(0, .38, .42), 4, [0, .3, .3], .34, .065, .05);
+  shadow.material.opacity = pop * (1 - hero.position.y * 2.5);
+}
+const replay = () => { T = last = K1 - .05; };
+
+// ---------------- keep the heart in front of the phone, steady in the room when motion sensors are available
+const rawQ = new THREE.Quaternion(), camQ = new THREE.Quaternion(), eul = new THREE.Euler(), q0 = new THREE.Quaternion(), fwd = new THREE.Vector3(), off = new THREE.Vector3();
+const QX = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2), Z = new THREE.Vector3(0, 0, 1);
+let motion = false, dir = null, dist = 3, yaw = 0;
+addEventListener('deviceorientation', e => {
+  if (e.beta == null || e.alpha == null) return;
+  const r = Math.PI / 180, so = (screen.orientation?.angle ?? window.orientation ?? 0) * r;
+  rawQ.setFromEuler(eul.set(e.beta * r, e.alpha * r, -e.gamma * r, 'YXZ')).multiply(QX).multiply(q0.setFromAxisAngle(Z, -so));
+  if (!motion) { motion = true; camQ.copy(rawQ); dir = null; }
+});
+const askMotion = () => { const D = window.DeviceOrientationEvent; if (D?.requestPermission && !motion) D.requestPermission().catch(() => {}); };   // iPhone only
+// ---------------- recognise the printed heart and stand in front of it (MindAR image tracking)
+const MINDAR = 'https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image.prod.js';
+const lib = params.has('test') ? null : Promise.all([import(MINDAR), fetch('targets.mind').then(r => { if (!r.ok) throw new Error('targets'); return r.arrayBuffer(); })]);
+lib?.catch(() => {});
+const feed = document.createElement('canvas'), feedCtx = feed.getContext('2d', { willReadFrequently: true });
+let ctl = null, proj5 = 0, mark = null, lostAt = 0, mode = 'wait', modeAt = 0, giveUp = Infinity, popped = false;
+const mk4 = new THREE.Matrix4(), mP = new THREE.Vector3(), mUp = new THREE.Vector3(), aX = new THREE.Vector3(), aY = new THREE.Vector3(), aZ = new THREE.Vector3(), tQ = new THREE.Quaternion(), tP = new THREE.Vector3(), lean = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), .12);
+function drawFeed() { const v = $('cam'); if (ctl && v.videoWidth) feedCtx.drawImage(v, 0, 0, feed.width, feed.height); }
+function stopTracking() { try { ctl?.dispose(); } catch (e) {} ctl = null; mark = null; }
+async function startTracking() {
+  stopTracking(); const v = $('cam'); giveUp = performance.now() + 14000;
+  try {
+    const [{ Controller }, buf] = await lib; if (!v.videoWidth) await new Promise(ok => v.addEventListener('loadeddata', ok, { once: true }));
+    const k = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight)); feed.width = Math.round(v.videoWidth * k); feed.height = Math.round(v.videoHeight * k);
+    const c = new Controller({ inputWidth: feed.width, inputHeight: feed.height, maxTrack: 1, warmupTolerance: 2, missTolerance: 6, filterMinCF: .001, filterBeta: .01, onUpdate: d => {
+      if (d.type !== 'updateMatrix' || c !== ctl) return;
+      if (!d.worldMatrix) { mark = null; lostAt = performance.now(); return; }
+      mk4.fromArray(d.worldMatrix); mP.set(w / 2, h / 2, 0).applyMatrix4(mk4).divideScalar(w); mUp.setFromMatrixColumn(mk4, 1).normalize(); mark = true; } });
+    const [w, h] = (await c.addImageTargetsFromBuffer(buf)).dimensions[0];
+    proj5 = c.getProjectionMatrix()[5]; ctl = c; drawFeed(); size(); c.dummyRun(feed); c.processVideo(feed); giveUp = performance.now() + 5000;
+  } catch (e) { console.warn('tracking', e); stopTracking(); giveUp = 0; }
+}
+function setMode(m) { if (m !== mode) { mode = m; modeAt = performance.now(); } }
+function stick(dt) {                                    // true while the heart decides where the character stands
+  const now = performance.now(); camera.position.set(0, 0, 0);
+  if (!mark && !(mode === 'mark' && now - lostAt < 800)) {
+    if (!started && now > giveUp) { appear(); say('Point at the heart and I will jump out of it', 6000); }
+    if (mode === 'mark') { dir = new THREE.Vector3(0, .52, 0).applyMatrix4(root.matrixWorld).normalize(); setMode('float'); }
+    else if (started && mode === 'wait') setMode('float');
+    return false;
+  }
+  if (motion) { camQ.slerp(rawQ, Math.min(1, dt * 14)); camera.quaternion.copy(camQ); } else camera.quaternion.identity();
+  if (!mark) return true;                               // lost for a moment: stay where it was
+  setMode('mark');
+  aZ.copy(mP).negate().normalize(); aY.copy(mUp); if (aY.y < .35) aY.set(0, 1, 0);
+  aY.addScaledVector(aZ, -aY.dot(aZ)).normalize(); aX.crossVectors(aY, aZ);
+  tQ.setFromRotationMatrix(mk4b.makeBasis(aX, aY, aZ)).multiply(lean);
+  const fresh = !popped; if (fresh) { popped = true; started = true; root.visible = true; T = last = -.05; say('Tap me for another kiss', 4500); }
+  const out = ss(0, .7, T), v = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), d = Math.max(.3, mP.length() - .35 * out);
+  const k = Math.min(1.15, .92 * d * v * camera.aspect / .66, .9 * d * v / .64);
+  tP.copy(mP).setLength(d).sub(off.set(0, .52 * k, 0).applyQuaternion(tQ)).applyQuaternion(camera.quaternion); tQ.premultiply(camera.quaternion);
+  const g = fresh ? 1 : Math.min(1, dt * (5 + 20 * clamp01((now - modeAt) / 700)));
+  root.position.lerp(tP, g); root.quaternion.slerp(tQ, g); root.scale.setScalar(root.scale.x + (k - root.scale.x) * g);
+  return true;
+}
+const mk4b = new THREE.Matrix4();
+function follow(dt) {
+  if (stick(dt)) return;
+  if (!motion) { camera.quaternion.identity(); dir = (dir || new THREE.Vector3()).set(0, -.1, -1).normalize(); }
+  else {
+    camQ.slerp(rawQ, Math.min(1, dt * 14)); camera.quaternion.copy(camQ); fwd.set(0, 0, -1).applyQuaternion(camQ);
+    if (!dir) dir = fwd.clone();
+    const a = dir.angleTo(fwd), lim = THREE.MathUtils.degToRad(Math.min(camera.fov, camera.fov * camera.aspect) * .3);
+    if (a > lim) dir.lerp(fwd, (a - lim) / a * Math.min(1, dt * 4)).normalize();      // gently comes along when you turn away
+  }
+  const pitch = Math.asin(THREE.MathUtils.clamp(-dir.y, -1, 1)), keep = THREE.MathUtils.clamp(pitch, -.05, .2);
+  if (Math.hypot(dir.x, dir.z) > .05) yaw = Math.atan2(-dir.x, -dir.z);
+  tQ.setFromEuler(eul.set(-(pitch - keep), yaw, 0, 'YXZ'));                             // always shows its face, even if the phone points down at the pack
+  tP.copy(dir).multiplyScalar(dist).sub(off.set(0, .52, 0).applyQuaternion(tQ));
+  const g = mode === 'float' && popped && performance.now() - modeAt < 900 ? Math.min(1, dt * 6) : 1;
+  root.position.lerp(tP, g); root.quaternion.slerp(tQ, g); root.scale.setScalar(root.scale.x + (1 - root.scale.x) * g);
+}
+function size() {
+  if (renderer.xr.isPresenting) return;
+  renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight;
+  if (proj5) { const shown = Math.max(innerHeight, innerWidth * feed.height / feed.width); camera.fov = 2 * Math.atan(innerHeight / shown / proj5) * 180 / Math.PI; }   // match the cropped camera picture
+  camera.updateProjectionMatrix();
+  const v = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)); dist = Math.max(.86 / v, .74 / (v * camera.aspect)) + .25;
+}
+addEventListener('resize', size); size();
+$('cam').addEventListener('resize', () => { const v = $('cam'); if (ctl && (v.videoWidth > v.videoHeight) !== (feed.width > feed.height)) startTracking(); });   // phone turned sideways
+
+// ---------------- camera: starts by itself as soon as the page opens
+function appear() { if (started) return; started = true; root.visible = true; T = last = -.35; }
+async function startCamera() {
+  $('retry').hidden = true; say('Tap Allow so I can come and see you');
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+    const v = $('cam'); v.srcObject = s; await v.play().catch(() => {});
+    document.body.classList.add('live'); say('Point at the heart'); startTracking();
+  } catch (e) { console.warn('camera', e); $('retry').hidden = false; appear(); say('Turn on the camera to see me in your room', 6000); }
+}
+$('retry').onclick = () => { askMotion(); startCamera(); };
+document.addEventListener('visibilitychange', () => {
+  const s = $('cam').srcObject; if (document.hidden || !s) return;
+  if (!s.active || s.getTracks().some(t => t.readyState === 'ended')) startCamera(); else $('cam').play().catch(() => {});
+});
+
+// ---------------- optional: stand on the real floor (Android Chrome)
+let hits = null;
+const ring = new THREE.Mesh(new THREE.RingGeometry(.07, .09, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff })); ring.matrixAutoUpdate = false; ring.visible = false; scene.add(ring);
+navigator.xr?.isSessionSupported('immersive-ar').then(ok => { $('floor').hidden = !ok; }).catch(() => {});
+$('floor').onclick = async () => {
+  let s;
+  try { s = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay'], domOverlay: { root: document.body } }); }
+  catch (e) { say('Floor mode could not start on this phone', 4000); return; }
+  stopTracking(); $('cam').srcObject?.getTracks().forEach(t => t.stop()); $('cam').srcObject = null;
+  s.addEventListener('end', () => { hits = null; ring.visible = false; document.documentElement.classList.remove('xr'); dir = null; root.visible = true; size(); startCamera(); });
+  document.documentElement.classList.add('xr'); root.visible = false; renderer.xr.setReferenceSpaceType('local'); await renderer.xr.setSession(s);
+  hits = await s.requestHitTestSource({ space: await s.requestReferenceSpace('viewer') }); say('Point at the floor, then tap');
+  s.addEventListener('select', () => {
+    if (!ring.visible) return;
+    root.position.setFromMatrixPosition(ring.matrix); const c = renderer.xr.getCamera().getWorldPosition(new THREE.Vector3());
+    root.rotation.set(0, Math.atan2(c.x - root.position.x, c.z - root.position.z), 0); root.scale.setScalar(.6); root.visible = true; started = true; T = last = 0; say('Tap the floor to move me', 4000);
+  });
+};
+
+// ---------------- tap = another kiss
+const ray = new THREE.Raycaster();
+renderer.domElement.addEventListener('click', e => {
+  askMotion(); if (renderer.xr.isPresenting || T < K1) return;
+  ray.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), camera);
+  if (ray.intersectObject(hero.body).length) replay();
+});
+
+let prev = 0;
+function frame(now, f) {
+  const dt = Math.min(.05, (now - prev) / 1000 || 0); prev = now;
+  if (hits && f) { const h = f.getHitTestResults(hits)[0]; ring.visible = !!h; if (h) ring.matrix.fromArray(h.getPose(renderer.xr.getReferenceSpace()).transform.matrix); }
+  if (!renderer.xr.isPresenting) { drawFeed(); follow(dt); }
+  if (started && root.visible) { show(dt, now / 1000); stepHearts(dt); }
+  renderer.render(scene, camera);
+}
+if (params.has('test')) {                               // still frames for checking the design
+  root.visible = started = true; hint.style.display = 'none';
+  window.shot = (t, yw = 0, pitch = 0, zoom = 1, cy = .52) => {
+    for (const h of flying) root.remove(h.m); flying.length = 0;
+    const s = Math.max(-.01, t - 1.2); T = last = s; for (let i = 0; i < 60; i++) { show((t - s) / 60, 1 + t); stepHearts((t - s) / 60); }
+    root.position.set(0, 0, 0); root.rotation.set(0, yw, 0); const d = dist / zoom;
+    camera.position.set(0, cy + Math.sin(pitch) * d, Math.cos(pitch) * d); camera.lookAt(0, cy, 0); renderer.render(scene, camera);
+  };
+  window.step = (dt, clock) => { show(dt, clock); stepHearts(dt); dir = null; follow(dt); renderer.render(scene, camera); };
+  window.ready = true;
+} else { renderer.setAnimationLoop(frame); startCamera(); }
+window.heartAR = { state: () => ({ mode, tracking: !!ctl, popped, scale: root.scale.x, mid: new THREE.Vector3(0, .52, 0).applyMatrix4(root.matrixWorld).project(camera).toArray(), T, started, motion, live: document.body.classList.contains('live'), hearts: flying.length, dir: dir?.toArray(), head: new THREE.Vector3(0, .6, 0).applyMatrix4(root.matrixWorld).project(camera).toArray() }) };
+</script>
+</body>
+</html>
