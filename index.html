@@ -136,7 +136,7 @@ const MINDAR = 'https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image.pro
 const lib = params.has('test') ? null : Promise.all([import(MINDAR), fetch('targets.mind').then(r => { if (!r.ok) throw new Error('targets'); return r.arrayBuffer(); })]);
 lib?.catch(() => {});
 const feed = document.createElement('canvas'), feedCtx = feed.getContext('2d', { willReadFrequently: true });
-let ctl = null, proj5 = 0, mark = null, lostAt = 0, mode = 'wait', modeAt = 0, giveUp = Infinity, popped = false;
+let ctl = null, dims = [], proj5 = 0, mark = null, lostAt = 0, mode = 'wait', modeAt = 0, giveUp = Infinity, popped = false;
 const mk4 = new THREE.Matrix4(), mP = new THREE.Vector3(), mUp = new THREE.Vector3(), aX = new THREE.Vector3(), aY = new THREE.Vector3(), aZ = new THREE.Vector3(), tQ = new THREE.Quaternion(), tP = new THREE.Vector3(), lean = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), .12);
 function drawFeed() { const v = $('cam'); if (ctl && v.videoWidth) feedCtx.drawImage(v, 0, 0, feed.width, feed.height); }
 function stopTracking() { try { ctl?.dispose(); } catch (e) {} ctl = null; mark = null; }
@@ -148,8 +148,8 @@ async function startTracking() {
     const c = new Controller({ inputWidth: feed.width, inputHeight: feed.height, maxTrack: 1, warmupTolerance: 2, missTolerance: 6, filterMinCF: .001, filterBeta: .01, onUpdate: d => {
       if (d.type !== 'updateMatrix' || c !== ctl) return;
       if (!d.worldMatrix) { mark = null; lostAt = performance.now(); return; }
-      mk4.fromArray(d.worldMatrix); mP.set(w / 2, h / 2, 0).applyMatrix4(mk4).divideScalar(w); mUp.setFromMatrixColumn(mk4, 1).normalize(); mark = true; } });
-    const [w, h] = (await c.addImageTargetsFromBuffer(buf)).dimensions[0];
+      const [w, h] = dims[d.targetIndex] || dims[0]; mk4.fromArray(d.worldMatrix); mP.set(w / 2, h / 2, 0).applyMatrix4(mk4).divideScalar(w); mUp.setFromMatrixColumn(mk4, 1).normalize(); mark = true; } });
+    dims = (await c.addImageTargetsFromBuffer(buf)).dimensions;
     proj5 = c.getProjectionMatrix()[5]; ctl = c; drawFeed(); size(); c.dummyRun(feed); c.processVideo(feed); giveUp = performance.now() + 5000;
   } catch (e) { console.warn('tracking', e); stopTracking(); giveUp = 0; }
 }
@@ -157,7 +157,7 @@ function setMode(m) { if (m !== mode) { mode = m; modeAt = performance.now(); } 
 function stick(dt) {                                    // true while the heart decides where the character stands
   const now = performance.now(); camera.position.set(0, 0, 0);
   if (!mark && !(mode === 'mark' && now - lostAt < 800)) {
-    if (!started && now > giveUp) { appear(); say('Point at the heart and I will jump out of it', 6000); }
+    if (!started && now > giveUp) { appear(); say('Point at the hearts picture and I will jump out of it', 6000); }
     if (mode === 'mark') { dir = new THREE.Vector3(0, .52, 0).applyMatrix4(root.matrixWorld).normalize(); setMode('float'); }
     else if (started && mode === 'wait') setMode('float');
     return false;
@@ -210,7 +210,7 @@ async function startCamera() {
   try {
     const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } });
     const v = $('cam'); v.srcObject = s; await v.play().catch(() => {});
-    document.body.classList.add('live'); say('Point at the heart'); startTracking();
+    document.body.classList.add('live'); say('Point at the hearts picture'); startTracking();
   } catch (e) { console.warn('camera', e); $('retry').hidden = false; appear(); say('Turn on the camera to see me in your room', 6000); }
 }
 $('retry').onclick = () => { askMotion(); startCamera(); };
